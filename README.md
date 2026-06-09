@@ -1,6 +1,6 @@
-# CUADC Learning
+# CUADC 控制类学习
 
-这是一个 ROS1/Noetic 版 CUADC 多旋翼任务控制教学项目。
+这是一个 ROS1/Noetic 版 CUADC 多旋翼任务控制教学项目，用于学习多旋翼比赛任务中的状态机、topic、service、视觉闭环、投放控制、安全监控和日志记录。
 
 主要内容：
 
