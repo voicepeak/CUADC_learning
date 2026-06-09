@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# ROS / catkin build outputs
+build/
+devel/
+install/
+log/
+logs/
+.catkin_tools/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,7 @@
+sim_drone_node:
+  initial_battery_percent: 100.0
+  battery_drain_per_second: 0.02
+  position_speed: 2.0
+  max_velocity_command: 1.0
+  publish_rate_hz: 10.0
+  velocity_command_timeout: 0.5

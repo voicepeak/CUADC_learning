@@ -1,0 +1,28 @@
+mission_node:
+  flight_height: 2.5
+  drop_zone_x: 30.0
+  drop_zone_y: 0.0
+  recon_zone_x: 55.0
+  recon_zone_y: 0.0
+  home_x: 0.0
+  home_y: 0.0
+  position_tolerance: 0.25
+  landing_tolerance: 0.08
+  target_confidence_threshold: 0.75
+  target_center_threshold: 0.08
+  target_center_hold_time: 1.0
+  target_lost_timeout: 5.0
+  search_timeout: 12.0
+  recon_timeout: 10.0
+  second_bottle_delay: 1.0
+  max_task_time: 300.0
+  precheck_timeout: 5.0
+  recon_confidence_threshold: 0.8
+
+fake_vision_node:
+  drop_zone_x: 30.0
+  drop_zone_y: 0.0
+  recon_zone_x: 55.0
+  recon_zone_y: 0.0
+  detection_radius: 5.0
+  disable_drop_target: false

@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>cuadc_multirotor_control_tutor</name>
+  <version>0.1.0</version>
+  <description>ROS1 teaching project for a simulated CUADC multirotor mission control stack.</description>
+  <maintainer email="student@example.com">CUADC Tutor Maintainer</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <build_depend>rospy</build_depend>
+  <build_depend>geometry_msgs</build_depend>
+  <build_depend>cuadc_interfaces</build_depend>
+
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>cuadc_interfaces</exec_depend>
+
+  <test_depend>rostest</test_depend>
+</package>

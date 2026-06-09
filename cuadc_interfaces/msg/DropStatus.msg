@@ -1,0 +1,5 @@
+bool bottle_1_loaded
+bool bottle_2_loaded
+bool bottle_1_released
+bool bottle_2_released
+string last_event

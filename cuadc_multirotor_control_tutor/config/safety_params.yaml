@@ -1,0 +1,8 @@
+safety_monitor_node:
+  min_battery_percent: 20.0
+  max_x: 70.0
+  min_x: -5.0
+  max_abs_y: 10.0
+  max_z: 5.0
+  max_task_time: 300.0
+  publish_rate_hz: 2.0
