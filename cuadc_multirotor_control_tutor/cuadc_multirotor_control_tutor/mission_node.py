@@ -6,6 +6,20 @@
 2. 再看 ``_run_state()``，理解状态名如何分发到具体函数。
 3. 最后逐个看 ``_run_*`` 函数，每个函数都对应一个明确任务目标。
 
+完整触发链路：
+
+1. ``roslaunch tutor_demo.launch`` 启动所有节点和参数。
+2. ``mission_node`` 启动后停在 ``IDLE``，只持续发布 ``/mission/state``。
+3. 用户调用 ``rosservice call /mission/start "{}"``。
+4. ``_handle_start()`` 接受启动请求，清空上一轮临时状态，然后切到 ``PRECHECK``。
+5. ``rospy.Timer`` 每 0.2 秒调用一次 ``_on_timer()``。
+6. 每个 timer tick 都按固定顺序执行：
+   ``_handle_safety()`` -> ``_run_state()`` -> ``_publish_mission_state()``。
+7. ``_run_state()`` 根据当前 ``MissionPhase`` 调用对应的 ``_run_*`` 函数。
+8. 每个 ``_run_*`` 函数负责一段任务：发布控制输出、检查输入 topic、满足条件后
+   调用 ``_transition()`` 进入下一状态。
+9. 任务正常结束进入 ``FINISHED``；人工中止或严重异常进入 ``ABORT``。
+
 本节点只做任务级控制：决定什么时候起飞、去哪里、何时对准、何时投放。
 它不会直接控制电机，也不会连接真实 PX4/MAVROS。
 """
@@ -50,18 +64,26 @@ class MissionNode:
     """
 
     def __init__(self) -> None:
+        # 1. 参数区：先从 YAML / 参数服务器读取任务坐标、阈值、超时时间和控制增益。
+        # 后续状态函数只使用 self.xxx，不直接访问 rospy 参数，方便集中检查。
         self._read_parameters()
 
+        # 2. 任务主状态：state 是当前阶段；state_enter_time 用于计算该状态持续时间；
+        # mission_start_time 用于计算整场任务耗时；detail 会发布到 /mission/state。
         self.state = MissionPhase.IDLE
         self.state_enter_time = self._now()
         self.mission_start_time: Optional[float] = None
         self.detail = "waiting for /mission/start"
 
+        # 3. 输入缓存：ROS topic 是异步到达的。回调函数只把最新消息存起来，
+        # 真正的决策统一放在 timer 驱动的状态机里做，避免流程分散。
         self.drone_state: Optional[DroneState] = None
         self.drop_target: Optional[DropTarget] = None
         self.drop_status: Optional[DropStatus] = None
         self.safety_status: Optional[SafetyStatus] = None
 
+        # 4. 阶段内部临时变量：这些变量不是全局任务目标，而是某些状态内部需要
+        # 记住的“小记忆”，例如目标居中多久、投放命令是否已经发过。
         self.centered_since: Optional[float] = None
         self.target_missing_since: Optional[float] = None
         self.drop_1_command_sent = False
@@ -69,6 +91,9 @@ class MissionNode:
         self.drop_2_wait_start: Optional[float] = None
         self.accepted_recon_targets: Dict[str, float] = {}
         self.recon_reported = False
+
+        # 5. ROS 输出接口：mission_node 对外只发布任务状态、位置目标、速度目标、
+        # 投放命令。它不直接修改无人机位置，也不直接修改投放机构状态。
 
         # 输出 1：任务状态。调试、日志和安全监控都会看这个 topic。
         self.mission_pub = rospy.Publisher("/mission/state", MissionState, queue_size=10)
@@ -86,6 +111,9 @@ class MissionNode:
         # 输出 4：投放命令。任务节点只说“释放第几瓶”，不直接模拟机构细节。
         self.drop_command_pub = rospy.Publisher("/drop/command", DropCommand, queue_size=10)
 
+        # 6. ROS 输入接口：每个 Subscriber 都只负责接收一种外部事实。
+        # 这些事实会在 _run_* 状态函数中被读取并转化为状态切换条件。
+
         # 输入：任务状态机需要知道无人机、视觉、安全和投放机构的最新状态。
         rospy.Subscriber("/drone/state", DroneState, self._on_drone_state, queue_size=10)
         rospy.Subscriber("/vision/drop_target", DropTarget, self._on_drop_target, queue_size=10)
@@ -95,9 +123,13 @@ class MissionNode:
         rospy.Subscriber("/safety/status", SafetyStatus, self._on_safety_status, queue_size=10)
         rospy.Subscriber("/drop/status", DropStatus, self._on_drop_status, queue_size=10)
 
+        # 7. ROS 服务接口：开始和中止是“一次性命令”，所以用 service。
+        # /mission/start 是任务触发入口；/mission/abort 是人工安全入口。
         rospy.Service("/mission/start", StartMission, self._handle_start)
         rospy.Service("/mission/abort", AbortMission, self._handle_abort)
 
+        # 8. 主循环入口：所有任务决策都由这个 timer 周期性触发。
+        # 这样状态机的执行节奏稳定，也便于学生从 _on_timer() 顺着读完整流程。
         self.timer = rospy.Timer(rospy.Duration(0.2), self._on_timer)
         rospy.loginfo("[MISSION] Mission node ready. Call /mission/start to begin.")
 
@@ -133,29 +165,67 @@ class MissionNode:
             "max_align_speed": 0.4,
         }
         for name, default in defaults.items():
+            # 参数命名约定：YAML 中放在 mission_node: 下，代码中用 ~name 读取私有参数。
+            # 如果 launch 没加载 YAML，就使用 defaults 中的教学默认值。
             setattr(self, name, float(rospy.get_param(f"~{name}", default)))
 
     def _now(self) -> float:
+        """返回 ROS 时间秒数。
+
+        使用 ROS 时间而不是 time.time()，是为了以后接入 rosbag 回放或仿真时间时
+        仍然保持一致。
+        """
+
         return rospy.Time.now().to_sec()
 
     def _state_elapsed(self) -> float:
+        """当前状态已经运行了多少秒。
+
+        搜索超时、对准保持时间、解锁等待时间都依赖这个 helper。
+        """
+
         return self._now() - self.state_enter_time
 
     def _mission_elapsed(self) -> float:
+        """整场任务已经运行了多少秒。
+
+        任务还没启动时返回 0，避免 /mission/state 中出现无意义的负数或空值。
+        """
+
         if self.mission_start_time is None:
             return 0.0
         return self._now() - self.mission_start_time
 
     def _on_drone_state(self, msg: DroneState) -> None:
+        """缓存 /drone/state。
+
+        这个消息由 sim_drone_node 发布，任务节点用它判断是否到达目标点、是否降落。
+        """
+
         self.drone_state = msg
 
     def _on_drop_target(self, msg: DropTarget) -> None:
+        """缓存 /vision/drop_target。
+
+        搜索投放目标和视觉对准阶段都会读取这个缓存。
+        """
+
         self.drop_target = msg
 
     def _on_drop_status(self, msg: DropStatus) -> None:
+        """缓存 /drop/status。
+
+        投放状态由 drop_control_node 回报，任务节点根据它确认瓶子是否释放成功。
+        """
+
         self.drop_status = msg
 
     def _on_safety_status(self, msg: SafetyStatus) -> None:
+        """缓存 /safety/status。
+
+        每个 timer tick 开头都会调用 _handle_safety() 检查这个缓存。
+        """
+
         self.safety_status = msg
 
     def _on_recon_target(self, msg: ReconTarget) -> None:
@@ -337,10 +407,14 @@ class MissionNode:
         if self.safety_status is not None and not self.safety_status.ok:
             self._transition(MissionPhase.ABORT, f"precheck failed: {self.safety_status.reason}")
             return
+
+        # PRECHECK 等待 /drone/state 的原因：没有无人机状态，就无法知道系统是否在线、
+        # 后续也无法判断是否到达起飞高度或任务点。
         if self.drone_state is None:
             if self._state_elapsed() > self.precheck_timeout:
                 self._transition(MissionPhase.ABORT, "precheck timeout: no /drone/state")
             return
+
         if not self.drone_state.connected:
             self._transition(MissionPhase.ABORT, "precheck failed: drone not connected")
             return
@@ -392,6 +466,9 @@ class MissionNode:
         """
 
         self._publish_position(self.drop_zone_x, self.drop_zone_y, self.flight_height)
+
+        # 搜索阶段不移动，只保持在投放区上方等待视觉输入。
+        # 一旦视觉结果可信，就交给 ALIGN_DROP_TARGET 做闭环对准。
         if self._valid_drop_target():
             self._transition(MissionPhase.ALIGN_DROP_TARGET, "drop target detected")
             return
@@ -467,6 +544,8 @@ class MissionNode:
         """
 
         self._publish_velocity(0.0, 0.0, 0.0)
+
+        # 投放命令只发一次。后续是否成功，看 /drop/status，而不是反复发布命令。
         if not self.drop_1_command_sent:
             self._publish_drop_command(1)
             self.drop_1_command_sent = True
@@ -484,6 +563,8 @@ class MissionNode:
         waited = self.drop_2_wait_start is not None and (
             self._now() - self.drop_2_wait_start >= self.second_bottle_delay
         )
+
+        # 第二瓶延迟投放是教学简化：让学生看到“等待条件”和“机构反馈”两件事。
         if waited and not self.drop_2_command_sent:
             self._publish_drop_command(2)
             self.drop_2_command_sent = True
@@ -505,6 +586,9 @@ class MissionNode:
         """
 
         self._publish_position(self.recon_zone_x, self.recon_zone_y, self.flight_height)
+
+        # accepted_recon_targets 在 _on_recon_target() 中异步填充。
+        # 这里的状态函数只检查“是否已经收到可信结果”。
         if self.accepted_recon_targets:
             self._transition(MissionPhase.RECORD_RECON_RESULT, "high-confidence recon result found")
             return
@@ -566,6 +650,11 @@ class MissionNode:
         )
 
     def _publish_position(self, x: float, y: float, z: float) -> None:
+        """发布位置 setpoint。
+
+        sim_drone_node 订阅这个 topic 后，会逐步把 /drone/state 推向该目标点。
+        """
+
         msg = Point()
         msg.x = float(x)
         msg.y = float(y)
@@ -573,6 +662,11 @@ class MissionNode:
         self.position_pub.publish(msg)
 
     def _publish_velocity(self, vx: float, vy: float, vz: float) -> None:
+        """发布速度 setpoint。
+
+        只在视觉对准阶段使用。退出对准、完成任务或中止任务时会发布 0 速度。
+        """
+
         msg = Vector3()
         msg.x = float(vx)
         msg.y = float(vy)
@@ -580,6 +674,12 @@ class MissionNode:
         self.velocity_pub.publish(msg)
 
     def _publish_drop_command(self, bottle_id: int) -> None:
+        """发布投放命令。
+
+        bottle_id 表示第几瓶；release=True 表示执行释放动作。真实机构接入时，
+        这里可以对应到舵机、GPIO、PWM 或下位机串口命令。
+        """
+
         msg = DropCommand()
         msg.bottle_id = bottle_id
         msg.release = True
@@ -598,6 +698,12 @@ class MissionNode:
 
 
 def main() -> None:
+    """ROS 节点入口。
+
+    init_node 注册节点名；MissionNode() 完成参数、topic、service、timer 初始化；
+    spin() 让 rospy 持续处理回调。
+    """
+
     rospy.init_node("mission_node")
     MissionNode()
     rospy.spin()

@@ -23,6 +23,8 @@ class FakeVisionNode:
     """
 
     def __init__(self) -> None:
+        # 1. 视觉场景参数：投放区、侦察区和检测半径必须与 mission_node 的任务点一致。
+        # disable_drop_target 用于课堂实验，模拟“视觉始终找不到目标”。
         self.drop_zone_x = float(rospy.get_param("~drop_zone_x", 30.0))
         self.drop_zone_y = float(rospy.get_param("~drop_zone_y", 0.0))
         self.recon_zone_x = float(rospy.get_param("~recon_zone_x", 55.0))
@@ -30,6 +32,8 @@ class FakeVisionNode:
         self.detection_radius = float(rospy.get_param("~detection_radius", 5.0))
         self.disable_drop_target = bool(rospy.get_param("~disable_drop_target", False))
 
+        # 2. 输入缓存和模拟样本：视觉结果由无人机当前位置推导出来；
+        # recon_samples 用来模拟多次识别结果，其中低置信度样本会被 mission_node 忽略。
         self.drone_state: Optional[DroneState] = None
         self.last_drop_log_time = 0.0
         self.recon_index = 0
@@ -39,19 +43,34 @@ class FakeVisionNode:
             ("toxic", 0.63),
         ]
 
+        # 3. ROS 接口：发布两类视觉结果，订阅无人机状态作为生成视觉数据的依据。
         self.drop_pub = rospy.Publisher("/vision/drop_target", DropTarget, queue_size=10)
         self.recon_pub = rospy.Publisher("/vision/recon_targets", ReconTarget, queue_size=10)
         rospy.Subscriber("/drone/state", DroneState, self._on_drone_state, queue_size=10)
+
+        # 4. 主循环：每 0.2 秒根据当前位置重新发布一次模拟视觉结果。
         self.timer = rospy.Timer(rospy.Duration(0.2), self._on_timer)
         rospy.loginfo("[VISION] Fake vision ready")
 
     def _now(self) -> float:
+        """返回 ROS 时间秒数，用于控制日志输出频率。"""
+
         return rospy.Time.now().to_sec()
 
     def _on_drone_state(self, msg: DroneState) -> None:
+        """缓存 /drone/state。
+
+        假视觉节点不控制无人机，只根据无人机当前位置判断目标是否应当被看见。
+        """
+
         self.drone_state = msg
 
     def _on_timer(self, event) -> None:
+        """视觉主循环。
+
+        投放目标和侦察目标是两类不同任务输入，因此分成两个发布函数。
+        """
+
         del event
         self._publish_drop_target()
         self._publish_recon_target()
@@ -67,6 +86,7 @@ class FakeVisionNode:
         msg = DropTarget()
         msg.target_id = 1
 
+        # 没有无人机状态时无法判断相机是否在目标附近；实验开关打开时强制看不到目标。
         if self.drone_state is None or self.disable_drop_target:
             msg.detected = False
             self.drop_pub.publish(msg)
@@ -75,6 +95,8 @@ class FakeVisionNode:
         distance = distance_2d(
             self.drone_state.x, self.drone_state.y, self.drop_zone_x, self.drop_zone_y
         )
+
+        # 简化假设：无人机进入检测半径且高度足够时，视觉就能看到投放目标。
         if distance <= self.detection_radius and self.drone_state.z > 1.0:
             msg.detected = True
             # x_error 表示图像横向误差，对应机体系 y 方向修正；y_error 对应 x 方向修正。
@@ -110,9 +132,12 @@ class FakeVisionNode:
         distance = distance_2d(
             self.drone_state.x, self.drone_state.y, self.recon_zone_x, self.recon_zone_y
         )
+
+        # 不在侦察区附近或高度太低时，不发布侦察结果。
         if distance > self.detection_radius or self.drone_state.z < 1.0:
             return
 
+        # 每次循环轮流取一个样本，模拟视觉模型连续输出多个识别结果。
         label, confidence = self.recon_samples[self.recon_index % len(self.recon_samples)]
         self.recon_index += 1
 

@@ -1,6 +1,0 @@
-<launch>
-  <rosparam command="load" file="$(find cuadc_multirotor_control_tutor)/config/mission_params.yaml" />
-  <rosparam command="load" file="$(find cuadc_multirotor_control_tutor)/config/controller_params.yaml" />
-
-  <node pkg="cuadc_multirotor_control_tutor" type="mission_node" name="mission_node" output="screen" />
-</launch>

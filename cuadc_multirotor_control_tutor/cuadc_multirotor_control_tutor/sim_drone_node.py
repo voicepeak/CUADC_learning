@@ -29,6 +29,8 @@ class SimDroneNode:
     """
 
     def __init__(self) -> None:
+        # 1. 仿真参数：这些值来自 sim_drone_params.yaml，控制电量下降速度、
+        # 位置控制速度、速度命令限幅和状态发布频率。
         self.battery_percent = float(rospy.get_param("~initial_battery_percent", 100.0))
         self.battery_drain_per_second = float(
             rospy.get_param("~battery_drain_per_second", 0.02)
@@ -40,6 +42,8 @@ class SimDroneNode:
             rospy.get_param("~velocity_command_timeout", 0.5)
         )
 
+        # 2. 无人机状态：这里是教学仿真的“真实状态”，会被发布成 /drone/state。
+        # mission_node 不直接修改这些值，只能通过 setpoint 间接影响它们。
         self.x = 0.0
         self.y = 0.0
         self.z = 0.0
@@ -51,12 +55,15 @@ class SimDroneNode:
         self.mode = "STANDBY"
         self.landed = True
 
+        # 3. 控制目标缓存：位置目标用于起飞、航点飞行和降落；
+        # 速度目标用于视觉对准。control_mode 决定当前采用哪种仿真更新方式。
         self.position_target: Optional[Point] = None
         self.velocity_target = Vector3()
         self.control_mode = "idle"
         self.last_velocity_time = self._now()
         self.last_update_time = self._now()
 
+        # 4. ROS 接口：接收 mission_node 发来的控制目标，发布当前无人机状态。
         self.state_pub = rospy.Publisher("/drone/state", DroneState, queue_size=10)
         rospy.Subscriber(
             "/control/position_setpoint", Point, self._on_position_setpoint, queue_size=10
@@ -65,10 +72,13 @@ class SimDroneNode:
             "/control/velocity_setpoint", Vector3, self._on_velocity_setpoint, queue_size=10
         )
 
+        # 5. 主循环：按固定频率更新仿真位置、电量和 /drone/state。
         self.timer = rospy.Timer(rospy.Duration(1.0 / self.publish_rate_hz), self._on_timer)
         rospy.loginfo("[DRONE] Sim drone ready")
 
     def _now(self) -> float:
+        """返回 ROS 时间秒数，用于计算 dt 和速度命令超时。"""
+
         return rospy.Time.now().to_sec()
 
     def _on_position_setpoint(self, msg: Point) -> None:
@@ -104,6 +114,12 @@ class SimDroneNode:
             self.landed = False
 
     def _on_timer(self, event) -> None:
+        """仿真主循环。
+
+        每次 tick 都先计算 dt，再根据当前控制模式更新位置，随后更新电量和落地状态，
+        最后发布 /drone/state 给任务、视觉、安全和日志节点使用。
+        """
+
         del event
         now = self._now()
         dt = max(0.001, now - self.last_update_time)
@@ -112,6 +128,8 @@ class SimDroneNode:
         if self.control_mode == "position" and self.position_target is not None:
             self._step_position_control(dt)
         elif self.control_mode == "velocity":
+            # 速度命令必须持续刷新。超时后自动清零，避免任务节点停止发布时无人机
+            # 仍然沿着旧速度漂移。
             if now - self.last_velocity_time <= self.velocity_command_timeout:
                 self._step_velocity_control(dt)
             else:
@@ -123,6 +141,8 @@ class SimDroneNode:
         self.battery_percent = max(
             0.0, self.battery_percent - self.battery_drain_per_second * dt
         )
+
+        # 当位置控制目标是地面且 z 已经接近 0 时，认为无人机已经降落。
         if self.z <= 0.03 and self.control_mode == "position":
             target_z = self.position_target.z if self.position_target is not None else 0.0
             if target_z <= 0.03:
@@ -146,10 +166,12 @@ class SimDroneNode:
         tz = max(0.0, self.position_target.z)
         distance = distance_3d(self.x, self.y, self.z, tx, ty, tz)
 
+        # 已经非常接近目标时停止，避免极小误差导致速度抖动。
         if distance < 1e-4:
             self.vx = self.vy = self.vz = 0.0
             return
 
+        # 每个周期最多走 position_speed * dt，不能一步超过目标点。
         step = min(self.position_speed * dt, distance)
         ratio = step / distance
         new_x = self.x + (tx - self.x) * ratio
@@ -180,6 +202,7 @@ class SimDroneNode:
         """发布 /drone/state，供任务、安全、视觉、日志节点使用。"""
 
         msg = DroneState()
+        # connected 在教学仿真里固定为 True；真实接入时应由飞控连接状态决定。
         msg.connected = True
         msg.armed = self.armed
         msg.mode = self.mode

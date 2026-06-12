@@ -25,6 +25,7 @@ class SafetyMonitorNode:
     """
 
     def __init__(self) -> None:
+        # 1. 安全阈值：这些参数来自 safety_params.yaml，用于课堂实验不同异常场景。
         self.min_battery_percent = float(rospy.get_param("~min_battery_percent", 20.0))
         self.max_x = float(rospy.get_param("~max_x", 70.0))
         self.min_x = float(rospy.get_param("~min_x", -5.0))
@@ -33,23 +34,34 @@ class SafetyMonitorNode:
         self.max_task_time = float(rospy.get_param("~max_task_time", 300.0))
         publish_rate_hz = float(rospy.get_param("~publish_rate_hz", 2.0))
 
+        # 2. 输入缓存：安全节点只读取事实，不直接控制任务。
+        # task_start_time 根据 /mission/state.active 自动开始和结束计时。
         self.drone_state: Optional[DroneState] = None
         self.mission_state: Optional[MissionState] = None
         self.task_start_time: Optional[float] = None
 
+        # 3. ROS 接口：订阅无人机状态和任务状态，发布统一安全状态。
         self.status_pub = rospy.Publisher("/safety/status", SafetyStatus, queue_size=10)
         rospy.Subscriber("/drone/state", DroneState, self._on_drone_state, queue_size=10)
         rospy.Subscriber("/mission/state", MissionState, self._on_mission_state, queue_size=10)
+
+        # 4. 主循环：安全状态低频发布即可；mission_node 会在自己的 timer 中读取它。
         self.timer = rospy.Timer(rospy.Duration(1.0 / publish_rate_hz), self._publish_status)
         rospy.loginfo("[SAFETY] Safety monitor ready")
 
     def _now(self) -> float:
+        """返回 ROS 时间秒数，用于任务超时判断。"""
+
         return rospy.Time.now().to_sec()
 
     def _on_drone_state(self, msg: DroneState) -> None:
+        """缓存 /drone/state，用于检查电量、边界和高度。"""
+
         self.drone_state = msg
 
     def _on_mission_state(self, msg: MissionState) -> None:
+        """缓存 /mission/state，并根据 active 字段维护任务计时起点。"""
+
         self.mission_state = msg
         if msg.active and self.task_start_time is None:
             self.task_start_time = self._now()
@@ -69,6 +81,7 @@ class SafetyMonitorNode:
         reasons = []
 
         if self.drone_state is not None:
+            # 低电量通常还能尝试返航，所以 mission_node 会把它处理成 RETURN_HOME。
             if self.drone_state.battery_percent < self.min_battery_percent:
                 status.battery_low = True
                 reasons.append(
@@ -79,6 +92,7 @@ class SafetyMonitorNode:
             out_x = self.drone_state.x > self.max_x or self.drone_state.x < self.min_x
             out_y = abs(self.drone_state.y) > self.max_abs_y
             if out_x or out_y:
+                # 越界风险更高，mission_node 会把它处理成 ABORT。
                 status.out_of_boundary = True
                 reasons.append(
                     f"out of boundary: x={self.drone_state.x:.1f}, "
@@ -86,12 +100,14 @@ class SafetyMonitorNode:
                 )
 
             if self.drone_state.z > self.max_z:
+                # 高度过高同样属于危险异常，任务节点会中止。
                 status.altitude_too_high = True
                 reasons.append(
                     f"altitude too high: z={self.drone_state.z:.1f} > {self.max_z:.1f}"
                 )
 
         if self.task_start_time is not None:
+            # 超时只在任务 active 时计时，IDLE / FINISHED / ABORT 不继续累计。
             elapsed = self._now() - self.task_start_time
             if elapsed > self.max_task_time:
                 status.timeout = True

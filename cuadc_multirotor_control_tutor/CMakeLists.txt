@@ -24,6 +24,6 @@ catkin_install_python(PROGRAMS
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
-install(DIRECTORY config launch docs pure_python_demo
+install(DIRECTORY config launch docs
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )
